@@ -1,6 +1,6 @@
 # Lecture 11: LLM serving
 
-A hands-on lab that runs vLLM on a real model and measures the main ideas of the lecture. Each section starts a fresh vLLM engine and asks you to predict the result before you run it.
+A hands-on lab that runs vLLM on a real model and measures the main ideas of LLM serving. Each section starts a fresh vLLM engine and asks you to predict the result before you run it.
 
 - `HPML_2026_L11_Lab_T4.ipynb`: the student version. Qwen3-1.7B in FP16 on Colab's free T4 (the T4 has no BF16).
 - `HPML_2026_L11_Lab_H100_executed.ipynb`: the same lab run with Qwen3-8B in BF16 on one H100 (vLLM 0.35.0). All outputs saved, nothing to run. Compare your T4 results with it.
