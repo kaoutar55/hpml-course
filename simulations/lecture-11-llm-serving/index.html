@@ -1,0 +1,792 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HPML Lecture 11: LLM Serving Simulation Lab</title>
+<meta name="claude:search" content="Interactive teaching simulator for LLM serving with five tabs: batching schedulers (static, continuous, chunked prefill) on a slot timeline, a paged KV-cache block allocator, speculative decoding speedup, goodput versus request rate, and prefix-aware routing across replicas. Students move sliders and watch charts and metrics update. Similar to a vLLM scheduler or queueing visualizer.">
+<style>
+:root { color-scheme: light; --blue:#2b6cb0; --lblue:#90cdf4; --orange:#dd6b20; --green:#2f855a; --red:#c53030; --lred:#fed7d7;
+        --grey:#718096; --line:#cbd5e0; --ink:#1a202c; --muted:#4a5568; --bg:#ffffff; --panel:#f7fafc; }
+* { box-sizing: border-box; }
+body { margin: 0; font-family: "IBM Plex Sans", "Helvetica Neue", Arial, sans-serif; color: var(--ink); background: var(--bg); font-size: 14px; }
+header { padding: 14px 24px 0; border-bottom: 1px solid var(--line); }
+h1 { font-size: 19px; font-weight: 600; margin: 0 0 2px; }
+.sub { color: var(--muted); margin: 0 0 10px; font-size: 13px; }
+nav { display: flex; gap: 2px; flex-wrap: wrap; }
+nav button { border: 1px solid var(--line); border-bottom: none; background: var(--panel); padding: 7px 14px; font: inherit; cursor: pointer; border-radius: 4px 4px 0 0; color: var(--muted); }
+nav button.on { background: #fff; color: var(--ink); font-weight: 600; position: relative; top: 1px; }
+main { padding: 16px 24px 30px; max-width: 1280px; }
+.tab { display: none; } .tab.on { display: block; }
+.what { margin: 0 0 12px; max-width: 980px; line-height: 1.45; }
+.row { display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; }
+.ctrl { width: 270px; flex: none; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 12px; }
+.ctrl label { display: block; margin: 9px 0 2px; font-size: 12.5px; color: var(--muted); }
+.ctrl label b { color: var(--ink); font-weight: 600; float: right; }
+.ctrl input[type=range] { width: 100%; }
+.ctrl select { width: 100%; font: inherit; padding: 3px; }
+.btns { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 12px; }
+.btns button { font: inherit; padding: 5px 11px; border: 1px solid var(--blue); background: #fff; color: var(--blue); border-radius: 3px; cursor: pointer; }
+.btns button.primary { background: var(--blue); color: #fff; }
+.viz { flex: 1; min-width: 0; width: 100%; }
+.charts > canvas { flex: 1 1 380px; }
+@media (max-width: 900px) { .row { flex-direction: column; } .ctrl { width: 100%; display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); column-gap: 18px; } .ctrl .btns { grid-column: 1 / -1; } main { padding: 12px; } header { padding: 12px 12px 0; } }
+canvas { display: block; max-width: 100%; }
+.stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin-top: 10px; }
+.stat { border: 1px solid var(--line); border-radius: 3px; padding: 6px 9px; }
+.stat .k { font-size: 11.5px; color: var(--muted); }
+.stat .v { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-top: 6px; }
+.legend i { display: inline-block; width: 12px; height: 12px; vertical-align: -2px; margin-right: 5px; border: 1px solid rgba(0,0,0,.15); }
+.note { font-size: 12px; color: var(--muted); margin-top: 10px; line-height: 1.45; max-width: 980px; }
+.eq { font-family: "STIX Two Text", "Times New Roman", serif; font-size: 16px; margin: 8px 0; }
+.callout { border: 1.5px solid var(--blue); background: #ebf4ff; border-radius: 4px; padding: 8px 12px; margin-top: 10px; max-width: 980px; }
+table.bt { border-collapse: collapse; margin-top: 10px; font-variant-numeric: tabular-nums; }
+table.bt th, table.bt td { padding: 4px 12px; text-align: right; font-size: 13px; }
+table.bt th:first-child, table.bt td:first-child { text-align: left; }
+table.bt thead tr { border-top: 1.5px solid var(--ink); border-bottom: 1px solid var(--ink); }
+table.bt tbody tr:last-child { border-bottom: 1.5px solid var(--ink); }
+.round { display: flex; gap: 6px; margin: 10px 0; flex-wrap: wrap; }
+.tok { width: 44px; height: 34px; border: 1px solid var(--line); border-radius: 3px; display: flex; align-items: center; justify-content: center; font-size: 12px; font-family: "STIX Two Text", serif; }
+.tok.acc { background: #c6f6d5; border-color: var(--green); } .tok.rej { background: var(--lred); border-color: var(--red); }
+.tok.bonus { background: #bee3f8; border-color: var(--blue); } .tok.skip { color: #a0aec0; }
+.charts { display: flex; gap: 16px; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<header>
+  <h1>LLM serving simulator</h1>
+  <p class="sub">HPML Lecture 11 companion; one H100 serving an 8B model in BF16 (cost model below each tab); runs offline in the browser</p>
+  <nav id="nav">
+    <button data-t="t1" class="on">1 Batching</button>
+    <button data-t="t2">2 KV memory</button>
+    <button data-t="t3">3 Speculative decoding</button>
+    <button data-t="t4">4 Goodput</button>
+    <button data-t="t5">5 Fleet routing</button>
+  </nav>
+</header>
+<main>
+
+<!-- ============================================================ 1 batching -->
+<section class="tab on" id="t1">
+  <p class="what">Requests arrive at random (Poisson) and each needs a prefill and then one decode step per output token.
+  Each row is one slot of the running batch; each column is one engine step, as wide as the time it takes.
+  Compare how the three schedulers fill the slots and what that does to TTFT (time to first token) and ITL (inter-token latency).</p>
+  <div class="row">
+    <div class="ctrl">
+      <label>Scheduler</label>
+      <select id="b_mode">
+        <option value="static">static batching</option>
+        <option value="continuous">continuous batching (iteration-level)</option>
+        <option value="chunked" selected>continuous + chunked prefill</option>
+      </select>
+      <label>Slots B (max running requests) <b id="b_B_v"></b></label><input type="range" id="b_B" min="4" max="64" step="4" value="16">
+      <label>Arrival rate (requests/s) <b id="b_rate_v"></b></label><input type="range" id="b_rate" min="1" max="30" step="1" value="6">
+      <label>Share of 8192-token prompts <b id="b_long_v"></b></label><input type="range" id="b_long" min="0" max="30" step="1" value="10">
+      <label>Token budget per step (chunked) <b id="b_budget_v"></b></label><input type="range" id="b_budget" min="7" max="13" step="1" value="9">
+      <label>Playback speed (simulated s per s) <b id="b_speed_v"></b></label><input type="range" id="b_speed" min="-3" max="1" step="1" value="-2">
+      <div class="btns"><button class="primary" id="b_play">Pause</button><button id="b_restart">Restart</button><button id="b_end">Jump to end</button></div>
+    </div>
+    <div class="viz">
+      <canvas id="b_canvas" width="900" height="300"></canvas>
+      <div class="legend"><span><i style="background:var(--lblue)"></i>prefill (prompt tokens)</span><span><i style="background:var(--green)"></i>decode (1 output token)</span>
+        <span><i style="background:var(--lred)"></i>finished, slot still held (padding)</span><span><i style="background:#fff"></i>empty slot</span><span>white gap = a new request takes the slot</span></div>
+      <div class="stats" id="b_stats"></div>
+    </div>
+  </div>
+  <p class="note">Workload: prompts 200 to 1500 tokens (uniform) plus the chosen share of 8192-token prompts; output lengths log-normal, median 150 tokens, at most 800.
+  Step time = max(memory time, compute time) + 0.5 ms, with memory time = (16.4 GB of weights + KV bytes read) / 3.35 TB/s and compute time = tokens in the step × 16.4 GFLOP / (60% of 989 TFLOP/s).
+  KV per token 144 KiB (36 layers, 8 KV heads, head dimension 128, BF16). Attention FLOPs and KV capacity limits are left out of this tab (see tab 2 for memory).</p>
+</section>
+
+<!-- ============================================================ 2 KV -->
+<section class="tab" id="t2">
+  <p class="what">The KV pool below has 96 blocks of 16 tokens (1536 tokens). Every request starts with the same 64-token system prompt, then 8 to 64 tokens of its own, then generates 16 to 200 tokens.
+  One request arrives every 3 steps. Compare how many requests run at once when memory is reserved contiguously for the maximum length (512 tokens), allocated in blocks on demand, or allocated in blocks with the system prompt shared.</p>
+  <div class="row">
+    <div class="ctrl">
+      <label>Allocator</label>
+      <select id="k_mode">
+        <option value="contiguous">contiguous reservation (max length 512)</option>
+        <option value="paged" selected>paged blocks (PagedAttention)</option>
+        <option value="shared">paged + shared prefix blocks</option>
+      </select>
+      <label>Steps per second <b id="k_speed_v"></b></label><input type="range" id="k_speed" min="1" max="30" step="1" value="6">
+      <div class="btns"><button class="primary" id="k_play">Play</button><button id="k_step">Step</button><button id="k_reset">Reset</button></div>
+      <div class="btns"><button id="k_cmp">Compare all three (300 steps)</button></div>
+    </div>
+    <div class="viz">
+      <canvas id="k_canvas" width="760" height="420"></canvas>
+      <div class="legend"><span><i style="background:hsl(210,55%,55%)"></i>tokens stored (one colour per request)</span><span><i style="background:hsl(210,55%,90%)"></i>reserved, not used</span>
+        <span><i style="background:var(--orange)"></i>shared system-prompt block (× reference count)</span><span><i style="background:#fff"></i>free</span></div>
+      <div class="stats" id="k_stats"></div>
+      <div id="k_cmp_out"></div>
+    </div>
+  </div>
+  <p class="note">Admission is first come, first served and keeps 3 free blocks as a margin in the paged modes. When a running request needs a new block and none is free, the most recently admitted request is preempted: its blocks are freed and it restarts later from its prompt (recompute, the default in vLLM V1).</p>
+</section>
+
+<!-- ============================================================ 3 spec -->
+<section class="tab" id="t3">
+  <p class="what">A drafter proposes k tokens; the target model checks all k in one forward pass and keeps them left to right until the first rejection, then adds one token of its own.
+  With acceptance rate α per token, the expected number of tokens per round is given by equation (1).</p>
+  <div class="row">
+    <div class="ctrl">
+      <label>Acceptance rate α <b id="s_a_v"></b></label><input type="range" id="s_a" min="0" max="0.95" step="0.05" value="0.8">
+      <label>Draft tokens k <b id="s_k_v"></b></label><input type="range" id="s_k" min="1" max="8" step="1" value="4">
+      <label>Draft cost c (one draft step / one target step) <b id="s_c_v"></b></label><input type="range" id="s_c" min="0" max="0.3" step="0.01" value="0.05">
+      <label>Batch size B <b id="s_B_v"></b></label><input type="range" id="s_B" min="0" max="8" step="1" value="0">
+      <div class="btns"><button class="primary" id="s_round">Run one round</button><button id="s_100">Run 100 rounds</button><button id="s_clr">Clear</button></div>
+    </div>
+    <div class="viz">
+      <div class="eq" id="s_eq"></div>
+      <div class="round" id="s_roundv"></div>
+      <div class="stats" id="s_stats"></div>
+      <div class="charts"><canvas id="s_c1" width="440" height="280"></canvas><canvas id="s_c2" width="440" height="280"></canvas></div>
+    </div>
+  </div>
+  <p class="note">Rounds are simulated with independent acceptances of probability α, the assumption behind equation (1) [Leviathan et al. ICML 2023].
+  Speedup = (tokens per round / time per round) ÷ (1 / time of one decode step), with time per round = verification step for B(k + 1) tokens + k draft steps of c × one decode step.
+  Same step-time model as tab 1 with 1000 tokens of context per request. At B = 1 this reduces to E / (1 + kc).</p>
+</section>
+
+<!-- ============================================================ 4 goodput -->
+<section class="tab" id="t4">
+  <p class="what">The tab 1 simulation is run for 40 simulated seconds at each arrival rate, for all three schedulers.
+  A request meets the SLO (service-level objective) if its TTFT and its TPOT (time per output token) are both under the limits.
+  Goodput = the highest rate at which at least the target share of requests meets the SLO.</p>
+  <div class="row">
+    <div class="ctrl">
+      <label>Slots B <b id="g_B_v"></b></label><input type="range" id="g_B" min="4" max="64" step="4" value="32">
+      <label>Share of 8192-token prompts <b id="g_long_v"></b></label><input type="range" id="g_long" min="0" max="30" step="1" value="10">
+      <label>Token budget per step (chunked) <b id="g_budget_v"></b></label><input type="range" id="g_budget" min="7" max="13" step="1" value="9">
+      <label>SLO: TTFT under (s) <b id="g_ttft_v"></b></label><input type="range" id="g_ttft" min="0.2" max="5" step="0.1" value="1">
+      <label>SLO: TPOT under (ms) <b id="g_tpot_v"></b></label><input type="range" id="g_tpot" min="10" max="100" step="5" value="50">
+      <label>Target share meeting the SLO <b id="g_tgt_v"></b></label><input type="range" id="g_tgt" min="50" max="99" step="1" value="90">
+      <div class="btns"><button class="primary" id="g_run">Run sweep</button></div>
+    </div>
+    <div class="viz">
+      <div class="charts"><canvas id="g_c1" width="440" height="280"></canvas><canvas id="g_c2" width="440" height="280"></canvas><canvas id="g_c3" width="440" height="280"></canvas></div>
+      <div id="g_out"></div>
+    </div>
+  </div>
+  <p class="note">Output tokens per second keeps growing after the goodput rate is passed: the extra requests wait in the queue, so TTFT grows without bound while the GPU stays busy.
+  Little's law holds in every run: mean requests in the system = arrival rate × mean end-to-end time.</p>
+</section>
+
+<!-- ============================================================ 5 routing -->
+<section class="tab" id="t5">
+  <p class="what">Four replicas of the same model serve 12 tenants. Every request of a tenant starts with that tenant's long shared prefix (system prompt, documents, tools), then 300 tokens of its own.
+  A replica that still holds the prefix in its cache prefills only the 300 tokens. The router decides which replica gets each request.</p>
+  <div class="row">
+    <div class="ctrl">
+      <label>Arrival rate (requests/s) <b id="r_rate_v"></b></label><input type="range" id="r_rate" min="2" max="30" step="1" value="14">
+      <label>Tenant popularity skew (Zipf exponent) <b id="r_z_v"></b></label><input type="range" id="r_z" min="0" max="2" step="0.1" value="1">
+      <label>Prefixes cached per replica <b id="r_cap_v"></b></label><input type="range" id="r_cap" min="1" max="12" step="1" value="3">
+      <label>Prefix length (tokens) <b id="r_len_v"></b></label><input type="range" id="r_len" min="1000" max="16000" step="1000" value="6000">
+      <div class="btns"><button class="primary" id="r_run">Run</button></div>
+    </div>
+    <div class="viz">
+      <div class="charts"><canvas id="r_c1" width="440" height="280"></canvas><canvas id="r_c2" width="440" height="280"></canvas></div>
+      <canvas id="r_c3" width="900" height="210"></canvas>
+      <div id="r_out"></div>
+    </div>
+  </div>
+  <p class="note">Policies: round-robin (next replica in turn); least-loaded (shortest queue); prefix-aware (a replica that holds the prefix, else least-loaded); prefix + load (lowest predicted TTFT = queue wait + prefill time with or without a hit), the idea behind the llm-d endpoint picker.
+  Each replica prefills 20,000 tokens/s plus 20 ms per request, one request at a time; caches are LRU; 300 simulated seconds per policy. Decode is left out: the plot shows TTFT only.</p>
+</section>
+<p class="note" style="padding:0 24px 30px;max-width:1280px;">Part of the HPML interactive simulations: <a href="../index.html">all simulations</a>. Dr. Kaoutar El Maghraoui, Columbia University. The numbers come from a simple analytical model; treat them as estimates.</p>
+</main>
+
+<script>
+// ===== HPML L11 serving simulator: engine (pure functions, no DOM) =====
+// Cost model: one H100 SXM serving an 8B dense model in BF16 (Qwen3-8B-like).
+const HW = {
+  weightBytes: 16.4e9,        // 8.2B parameters x 2 bytes
+  hbmBW: 3.35e12,             // bytes/s
+  kvBytesPerToken: 147456,    // 2 x 36 layers x 8 KV heads x 128 x 2 bytes
+  flopsPerToken: 2 * 8.2e9,   // forward pass, about 2 FLOPs per parameter
+  peakFlops: 989e12 * 0.6,    // BF16 dense peak x assumed 60% efficiency
+  overhead: 0.0005,           // s per engine step (launch, scheduling)
+};
+function stepTime(computeTokens, kvReadTokens) {
+  const mem = (HW.weightBytes + kvReadTokens * HW.kvBytesPerToken) / HW.hbmBW;
+  const comp = computeTokens * HW.flopsPerToken / HW.peakFlops;
+  return Math.max(mem, comp) + HW.overhead;
+}
+
+function rngOf(seed) { // mulberry32
+  let a = seed >>> 0;
+  return function () {
+    a = (a + 0x6D2B79F5) >>> 0; let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function expo(r, rate) { return -Math.log(1 - r()) / rate; }
+function normal(r) { return Math.sqrt(-2 * Math.log(1 - r())) * Math.cos(2 * Math.PI * r()); }
+function pctl(xs, p) {
+  if (!xs.length) return NaN;
+  const s = Float64Array.from(xs).sort();
+  const k = (s.length - 1) * p / 100, f = Math.floor(k), c = Math.min(f + 1, s.length - 1);
+  return s[f] + (s[c] - s[f]) * (k - f);
+}
+function mean(xs) { return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : NaN; }
+
+// ---------- workload
+function makeRequests(p) {
+  const r = rngOf(p.seed), reqs = [];
+  let t = 0;
+  while (true) {
+    t += expo(r, p.rate);
+    if (t > p.dur) break;
+    const isLong = r() < p.longFrac;
+    const prompt = isLong ? p.longLen : Math.round(p.promptMin + r() * (p.promptMax - p.promptMin));
+    const out = Math.max(8, Math.min(p.outMax, Math.round(Math.exp(Math.log(p.outMed) + 0.8 * normal(r)))));
+    reqs.push({ id: reqs.length, arr: t, prompt, out, isLong, ft: NaN, done: NaN, gen: 0, last: NaN, itls: [] });
+  }
+  return reqs;
+}
+
+// ---------- batching simulation (static | continuous | chunked)
+// Returns { reqs, iters: [{t0, dt, slots:[{id, kind}|null]}], queueAt: [{t, q}] }
+function simulateBatching(p) {
+  const reqs = makeRequests(p);
+  const B = p.B, mode = p.mode, budget = p.budget;
+  const slots = new Array(B).fill(null);     // each: {q: req, pre: tokens prefilled}
+  const iters = [], queueAt = [];
+  let t = 0, next = 0, queue = [], staticBatch = false;
+  const tEnd = p.dur * 4;
+  const itlLog = [];                           // [time, itl]
+  function arrive() { while (next < reqs.length && reqs[next].arr <= t) queue.push(reqs[next++]); }
+  function emit(q, time) {
+    if (q.gen === 0) q.ft = time; else { const d = time - q.last; q.itls.push(d); itlLog.push([time, d]); }
+    q.last = time; q.gen++;
+    if (q.gen >= q.out) q.done = time;
+  }
+  while (t < tEnd) {
+    arrive();
+    const busy = slots.some(s => s);
+    if (!busy && !queue.length) {
+      if (next >= reqs.length) break;
+      t = reqs[next].arr; continue;
+    }
+    let compute = 0, kvRead = 0;
+    const kinds = new Array(B).fill(null);
+    const emitList = [];
+    if (mode === 'static') {
+      if (!busy) { // form a new batch from whatever is waiting
+        for (let i = 0; i < B && queue.length; i++) slots[i] = { q: queue.shift(), pre: 0 };
+        for (let i = 0; i < B; i++) if (slots[i]) {
+          compute += slots[i].q.prompt; slots[i].pre = slots[i].q.prompt;
+          kinds[i] = { id: slots[i].q.id, kind: 'prefill' }; emitList.push(slots[i].q);
+        }
+      } else {
+        for (let i = 0; i < B; i++) if (slots[i]) {
+          const q = slots[i].q; compute += 1; kvRead += q.prompt + q.gen;
+          if (q.gen < q.out) { kinds[i] = { id: q.id, kind: 'decode' }; emitList.push(q); }
+          else kinds[i] = { id: q.id, kind: 'pad' };   // finished, still padded in the batch
+        }
+      }
+    } else {
+      for (let i = 0; i < B && queue.length; i++) if (!slots[i]) slots[i] = { q: queue.shift(), pre: 0 };
+      let room = mode === 'chunked' ? budget : Infinity;
+      for (let i = 0; i < B; i++) {  // decodes first
+        const s = slots[i]; if (!s || s.pre < s.q.prompt) continue;
+        compute += 1; kvRead += s.q.prompt + s.q.gen; room -= 1;
+        kinds[i] = { id: s.q.id, kind: 'decode' }; emitList.push(s.q);
+      }
+      // prefills in admission order (FIFO by arrival)
+      const pre = [];
+      for (let i = 0; i < B; i++) { const s = slots[i]; if (s && s.pre < s.q.prompt) pre.push(i); }
+      pre.sort((a, b) => slots[a].q.arr - slots[b].q.arr);
+      for (const i of pre) {
+        if (room <= 0) break;
+        const s = slots[i], c = Math.min(room, s.q.prompt - s.pre);
+        s.pre += c; room -= c; compute += c; kvRead += s.pre - c;
+        kinds[i] = { id: s.q.id, kind: 'prefill' };
+        if (s.pre >= s.q.prompt) emitList.push(s.q);   // the last chunk produces the first token
+      }
+    }
+    const dt = stepTime(compute, kvRead);
+    iters.push({ t0: t, dt, slots: kinds });
+    t += dt;
+    for (const q of emitList) emit(q, t);
+    queueAt.push([t, queue.length]);
+    if (mode === 'static') {
+      if (slots.every(s => !s || s.q.gen >= s.q.out)) slots.fill(null);
+    } else {
+      for (let i = 0; i < B; i++) if (slots[i] && slots[i].q.gen >= slots[i].q.out) slots[i] = null;
+    }
+  }
+  return { reqs, iters, queueAt, itlLog };
+}
+
+function batchMetrics(sim, upTo = Infinity, slo = { ttft: 1, tpot: 0.05 }) {
+  const fin = sim.reqs.filter(q => q.done <= upTo);
+  const started = sim.reqs.filter(q => q.ft <= upTo);
+  const ttft = started.map(q => q.ft - q.arr);
+  const itl = sim.itlLog.filter(e => e[0] <= upTo).map(e => e[1]);
+  const tpot = fin.filter(q => q.out > 1).map(q => (q.done - q.ft) / (q.out - 1));
+  let slotSteps = 0, useful = 0, last = 0;
+  for (const it of sim.iters) {
+    if (it.t0 + it.dt > upTo) break;
+    for (const k of it.slots) { slotSteps++; if (k && k.kind !== 'pad') useful++; }
+    last = it.t0 + it.dt;
+  }
+  let emitted = 0;
+  for (const q of fin) emitted += q.out;
+  const arrived = sim.reqs.filter(q => q.arr <= upTo);
+  const meet = arrived.filter(q => q.done <= upTo && (q.ft - q.arr) <= slo.ttft && (q.out <= 1 || (q.done - q.ft) / (q.out - 1) <= slo.tpot));
+  return {
+    n: arrived.length, finished: fin.length,
+    ttftP50: pctl(ttft, 50), ttftP99: pctl(ttft, 99),
+    itlP50: pctl(itl, 50), itlP99: pctl(itl, 99),
+    tpotP50: pctl(tpot, 50), tpotP99: pctl(tpot, 99),
+    slotUtil: slotSteps ? useful / slotSteps : NaN,
+    tokPerS: last > 0 ? emitted / last : NaN,
+    attain: arrived.length ? meet.length / arrived.length : NaN,
+    e2eMean: mean(fin.map(q => q.done - q.arr)),
+  };
+}
+
+// ---------- KV memory (contiguous | paged | shared)
+function makeKV(mode, seed) {
+  const NB = 96, BS = 16, MAXLEN = 512, SYS = 64, WM = 3;
+  const r = rngOf(seed);
+  const st = { mode, NB, BS, MAXLEN, SYS, WM, step: 0, blocks: new Array(NB).fill(null), queue: [], running: [],
+               done: 0, preempt: 0, nextId: 0, r, sharedIds: null, sumRunning: 0 };
+  return st;
+}
+function kvNewRequest(st) {
+  const r = st.r;
+  return { id: st.nextId++, prompt: st.SYS + 8 + Math.floor(r() * 57), out: 16 + Math.floor(r() * 185),
+           gen: 0, blocks: [], hue: (st.nextId * 47) % 360 };
+}
+function kvFree(st, q) {
+  for (const b of q.blocks) {
+    const c = st.blocks[b];
+    if (c && c.shared) { c.ref--; if (c.ref <= 0) st.blocks[b] = null; }
+    else st.blocks[b] = null;
+  }
+  q.blocks = [];
+}
+function kvFreeList(st) { const f = []; st.blocks.forEach((b, i) => { if (!b) f.push(i); }); return f; }
+function kvTryAdmit(st, q) {
+  const { BS, MAXLEN, SYS } = st;
+  if (st.mode === 'contiguous') {
+    const need = MAXLEN / BS; let run = 0;
+    for (let i = 0; i < st.NB; i++) {
+      run = st.blocks[i] ? 0 : run + 1;
+      if (run === need) {
+        const s = i - need + 1;
+        for (let j = s; j <= i; j++) { st.blocks[j] = { id: q.id, hue: q.hue, used: 0 }; q.blocks.push(j); }
+        kvFill(st, q); return true;
+      }
+    }
+    return false;
+  }
+  let need = Math.ceil(q.prompt / BS), shared = [];
+  if (st.mode === 'shared') {
+    const nSys = SYS / BS;
+    if (st.sharedIds && st.sharedIds.every(b => st.blocks[b] && st.blocks[b].shared)) shared = st.sharedIds;
+    need -= nSys;
+    const free = kvFreeList(st);
+    if (free.length < need + (shared.length ? 0 : nSys) + st.WM) return false;
+    if (!shared.length) {
+      shared = free.splice(0, nSys);
+      for (const b of shared) st.blocks[b] = { shared: true, ref: 0, used: BS };
+      st.sharedIds = shared;
+    }
+    for (const b of shared) { st.blocks[b].ref++; q.blocks.push(b); }
+    for (let j = 0; j < need; j++) { const b = free.shift(); st.blocks[b] = { id: q.id, hue: q.hue, used: 0 }; q.blocks.push(b); }
+    kvFill(st, q); return true;
+  }
+  const free = kvFreeList(st);
+  if (free.length < need + st.WM) return false;
+  for (let j = 0; j < need; j++) { const b = free[j]; st.blocks[b] = { id: q.id, hue: q.hue, used: 0 }; q.blocks.push(b); }
+  kvFill(st, q); return true;
+}
+function kvFill(st, q) { // set the 'used' count of each private block from the request's token count
+  const total = q.prompt + q.gen, BS = st.BS;
+  q.blocks.forEach((b, j) => {
+    const c = st.blocks[b];
+    if (c && !c.shared) c.used = Math.max(0, Math.min(BS, total - j * BS));
+  });
+}
+function kvStep(st) {
+  st.step++;
+  if (st.step % 3 === 1) st.queue.push(kvNewRequest(st));         // one arrival every 3 steps
+  // admit FIFO
+  while (st.queue.length && kvTryAdmit(st, st.queue[0])) st.running.push(st.queue.shift());
+  // decode one token per running request; grow blocks on demand (paged modes)
+  for (let i = 0; i < st.running.length; i++) {
+    const q = st.running[i];
+    const tokens = q.prompt + q.gen + 1;
+    if (st.mode !== 'contiguous' && tokens > q.blocks.length * st.BS) {
+      let free = kvFreeList(st);
+      while (!free.length) {           // preempt the most recently admitted request (recompute later)
+        const v = st.running.pop(); kvFree(st, v); v.gen = 0; st.queue.unshift(v); st.preempt++;
+        free = kvFreeList(st);
+        if (v === q) break;
+      }
+      if (!st.running.includes(q)) break;
+      const b = free[0]; st.blocks[b] = { id: q.id, hue: q.hue, used: 0 }; q.blocks.push(b);
+    }
+    q.gen++; kvFill(st, q);
+  }
+  // finish
+  st.running = st.running.filter(q => {
+    if (q.gen >= q.out) { kvFree(st, q); st.done++; return false; }
+    return true;
+  });
+  st.sumRunning += st.running.length;
+}
+function kvStats(st) {
+  let alloc = 0, used = 0, shared = 0;
+  for (const c of st.blocks) if (c) { alloc++; used += c.used; if (c.shared) shared++; }
+  let logical = 0; for (const q of st.running) logical += q.prompt + q.gen;
+  return { running: st.running.length, queued: st.queue.length, done: st.done, preempt: st.preempt,
+           allocBlocks: alloc, sharedBlocks: shared, storedTokens: used, logicalTokens: logical,
+           waste: alloc ? 1 - used / (alloc * st.BS) : 0, meanRunning: st.step ? st.sumRunning / st.step : 0 };
+}
+
+// ---------- speculative decoding
+function specExpected(alpha, k) { return alpha >= 1 ? k + 1 : (1 - Math.pow(alpha, k + 1)) / (1 - alpha); }
+function specSpeedup(alpha, k, c, B, ctx = 1000) {
+  const tDec = stepTime(B, B * ctx);
+  const tVer = stepTime(B * (k + 1), B * ctx);
+  const tDraft = c * tDec;                    // one draft step costs c x a target decode step
+  return (specExpected(alpha, k) / (tVer + k * tDraft)) * tDec;
+}
+
+// ---------- fleet routing (prefix-aware)
+function simulateRouting(p) {
+  const r = rngOf(p.seed);
+  const R = p.replicas, X = p.prefillTokPerS;
+  const w = []; let z = 0;
+  for (let i = 1; i <= p.tenants; i++) { const v = 1 / Math.pow(i, p.zipf); w.push(v); z += v; }
+  const cdf = []; let acc = 0; for (const v of w) { acc += v / z; cdf.push(acc); }
+  const reps = Array.from({ length: R }, () => ({ free: 0, cache: [], busy: 0, n: 0 }));
+  const res = []; let t = 0, rr = 0;
+  while (true) {
+    t += expo(r, p.rate); if (t > p.dur) break;
+    const u = r(); let tenant = cdf.findIndex(c => u <= c); if (tenant < 0) tenant = p.tenants - 1;
+    const has = i => reps[i].cache.includes(tenant);
+    const wait = i => Math.max(0, reps[i].free - t);
+    const svc = (i) => (has(i) ? p.suffix : p.prefixLen + p.suffix) / X + p.fixed;
+    let pick;
+    if (p.policy === 'roundrobin') pick = rr++ % R;
+    else if (p.policy === 'leastload') pick = argmin(R, wait);
+    else if (p.policy === 'prefix') {
+      const holders = []; for (let i = 0; i < R; i++) if (has(i)) holders.push(i);
+      pick = holders.length ? holders.reduce((a, b) => wait(a) <= wait(b) ? a : b) : argmin(R, wait);
+    } else pick = argmin(R, i => wait(i) + svc(i));     // prefix + load: lowest predicted TTFT
+    const rep = reps[pick], hit = has(pick), s = svc(pick);
+    const start = Math.max(t, rep.free); rep.free = start + s; rep.busy += s; rep.n++;
+    // LRU update
+    rep.cache = rep.cache.filter(x => x !== tenant); rep.cache.push(tenant);
+    if (rep.cache.length > p.cacheCap) rep.cache.shift();
+    res.push({ t, tenant, pick, hit, ttft: start + s - t });
+  }
+  const ttft = res.map(x => x.ttft);
+  return { res, reps, hitRate: res.length ? res.filter(x => x.hit).length / res.length : NaN,
+           ttftMean: mean(ttft), ttftP50: pctl(ttft, 50), ttftP99: pctl(ttft, 99),
+           util: reps.map(x => x.busy / p.dur) };
+}
+function argmin(n, f) { let b = 0, bv = Infinity; for (let i = 0; i < n; i++) { const v = f(i); if (v < bv) { bv = v; b = i; } } return b; }
+
+if (typeof module !== 'undefined') module.exports = { HW, stepTime, simulateBatching, batchMetrics, makeKV, kvStep, kvStats,
+  specExpected, specSpeedup, simulateRouting, pctl };
+
+</script>
+<script>
+// ================================================================ shared UI helpers
+const $ = id => document.getElementById(id);
+const COL = { blue: '#2b6cb0', lblue: '#90cdf4', orange: '#dd6b20', green: '#2f855a', red: '#c53030', lred: '#fed7d7', grey: '#718096' };
+const fmt = (v, d = 2) => (v === undefined || v === null || Number.isNaN(v)) ? '–' : (Math.abs(v) >= 1000 ? Math.round(v).toLocaleString('en-US') : v.toFixed(d));
+function hidpi(cv) {
+  const r = window.devicePixelRatio || 1, w = +cv.getAttribute('width'), h = +cv.getAttribute('height');
+  if (cv._w !== w || cv._h !== h || cv._r !== r) { cv.width = w * r; cv.height = h * r; cv.style.width = '100%'; cv.style.maxWidth = w + 'px'; cv.style.height = 'auto'; cv.style.aspectRatio = w + ' / ' + h; cv._w = w; cv._h = h; cv._r = r; }
+  const g = cv.getContext('2d'); g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, w, h); return [g, w, h];
+}
+function stats(el, items) { $(el).innerHTML = items.map(([k, v]) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`).join(''); }
+function niceTicks(lo, hi, n = 5) {
+  const span = hi - lo || 1, step0 = span / n, mag = Math.pow(10, Math.floor(Math.log10(step0)));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= step0);
+  const t = []; for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) t.push(+v.toFixed(10)); return t;
+}
+// Line chart: opts = {title, xlabel, ylabel, xlog, ylog, series:[{name,color,pts,dash,marker}], hlines:[{y,label,color}], ymin, ymax, xmin, xmax}
+function lineChart(cv, o) {
+  const [g, W, H] = hidpi(cv);
+  const L = 58, R = 12, T = 26, B = 44;
+  const all = o.series.flatMap(s => s.pts).filter(p => isFinite(p[0]) && isFinite(p[1]) && (!o.ylog || p[1] > 0));
+  let xs = all.map(p => p[0]), ys = all.map(p => p[1]).concat((o.hlines || []).map(h => h.y));
+  let x0 = o.xmin ?? Math.min(...xs), x1 = o.xmax ?? Math.max(...xs), y0 = o.ymin ?? Math.min(0, ...ys), y1 = o.ymax ?? Math.max(...ys) * 1.08;
+  if (o.ylog) { y0 = o.ymin ?? Math.min(...ys.filter(v => v > 0)) / 1.5; y1 = o.ymax ?? Math.max(...ys) * 1.5; }
+  if (!isFinite(x0) || !isFinite(y0)) { g.fillStyle = '#718096'; g.fillText('no data', W / 2, H / 2); return; }
+  if (x1 === x0) x1 = x0 + 1; if (y1 === y0) y1 = y0 + 1;
+  const fx = v => o.xlog ? Math.log(v) : v, fy = v => o.ylog ? Math.log(v) : v;
+  const X = v => L + (fx(v) - fx(x0)) / (fx(x1) - fx(x0)) * (W - L - R);
+  const Y = v => H - B - (fy(v) - fy(y0)) / (fy(y1) - fy(y0)) * (H - T - B);
+  g.font = '12px "IBM Plex Sans", Arial'; g.fillStyle = '#1a202c'; g.textAlign = 'left'; g.fillText(o.title || '', L, 16);
+  g.strokeStyle = '#e2e8f0'; g.lineWidth = 1; g.fillStyle = '#4a5568'; g.font = '11px "IBM Plex Sans", Arial';
+  const logTicks = (a, b) => { const t = []; for (let e = Math.floor(Math.log10(a)); e <= Math.ceil(Math.log10(b)); e++) for (const m of [1, 2, 5]) { const v = m * Math.pow(10, e); if (v >= a * 0.999 && v <= b * 1.001) t.push(v); } return t; };
+  const xt = o.xticks || (o.xlog ? logTicks(x0, x1) : niceTicks(x0, x1)), yt = o.ylog ? logTicks(y0, y1) : niceTicks(y0, y1);
+  g.textAlign = 'center'; for (const v of xt) { const x = X(v); g.beginPath(); g.moveTo(x, T); g.lineTo(x, H - B); g.stroke(); g.fillText(+v.toPrecision(4) + '', x, H - B + 14); }
+  g.textAlign = 'right'; for (const v of yt) { const y = Y(v); g.beginPath(); g.moveTo(L, y); g.lineTo(W - R, y); g.stroke(); g.fillText(+v.toPrecision(3) + '', L - 5, y + 4); }
+  g.strokeStyle = '#1a202c'; g.beginPath(); g.moveTo(L, T); g.lineTo(L, H - B); g.lineTo(W - R, H - B); g.stroke();
+  g.fillStyle = '#1a202c'; g.textAlign = 'center'; g.fillText(o.xlabel || '', (L + W - R) / 2, H - 8);
+  g.save(); g.translate(13, (T + H - B) / 2); g.rotate(-Math.PI / 2); g.fillText(o.ylabel || '', 0, 0); g.restore();
+  g.save(); g.beginPath(); g.rect(L, T, W - L - R, H - T - B); g.clip();
+  for (const h of o.hlines || []) { g.strokeStyle = h.color || '#718096'; g.setLineDash([5, 4]); g.beginPath(); g.moveTo(L, Y(h.y)); g.lineTo(W - R, Y(h.y)); g.stroke(); g.setLineDash([]); }
+  for (const s of o.series) {
+    g.strokeStyle = s.color; g.fillStyle = s.color; g.lineWidth = 1.8; g.setLineDash(s.dash || []); g.beginPath(); let st = false;
+    for (const p of s.pts) { if (!isFinite(p[1]) || (o.ylog && p[1] <= 0)) { st = false; continue; } const x = X(p[0]), y = Y(p[1]); st ? g.lineTo(x, y) : g.moveTo(x, y); st = true; }
+    g.stroke(); g.setLineDash([]);
+    if (s.marker !== false) for (const p of s.pts) if (isFinite(p[1]) && (!o.ylog || p[1] > 0)) { g.beginPath(); g.arc(X(p[0]), Y(p[1]), 2.6, 0, 7); g.fill(); }
+  }
+  g.restore();
+  for (const h of o.hlines || []) if (h.label) { g.fillStyle = h.color || '#718096'; g.textAlign = 'right'; g.fillText(h.label, W - R - 4, Y(h.y) - 4); }
+  const named = o.series.filter(s => s.name);
+  if (named.length) {
+    const lw = Math.max(...named.map(s => g.measureText(s.name).width)) + 34, lh = named.length * 15 + 6;
+    const lx = o.legend === 'br' ? W - R - lw - 6 : L + 6, ly0 = o.legend === 'br' ? H - B - lh - 6 : T + 4;
+    g.fillStyle = 'rgba(255,255,255,0.92)'; g.fillRect(lx, ly0, lw, lh); g.strokeStyle = '#e2e8f0'; g.strokeRect(lx, ly0, lw, lh);
+    let ly = ly0 + 8; g.textAlign = 'left';
+    for (const s of named) { g.fillStyle = s.color; g.fillRect(lx + 6, ly, 14, 3); g.fillStyle = '#1a202c'; g.fillText(s.name, lx + 26, ly + 5); ly += 15; }
+  }
+}
+function barChart(cv, o) { // o = {title, ylabel, labels, groups:[{name,color,vals}], hlines}
+  const [g, W, H] = hidpi(cv);
+  const L = 58, R = 12, T = 26, B = 44, n = o.labels.length, m = o.groups.length;
+  const ymax = (o.ymax ?? Math.max(...o.groups.flatMap(x => x.vals).filter(isFinite))) * 1.12 || 1;
+  const Y = v => H - B - v / ymax * (H - T - B);
+  g.font = '12px "IBM Plex Sans", Arial'; g.fillStyle = '#1a202c'; g.textAlign = 'left'; g.fillText(o.title, L, 16);
+  g.font = '11px "IBM Plex Sans", Arial'; g.strokeStyle = '#e2e8f0'; g.fillStyle = '#4a5568'; g.textAlign = 'right';
+  for (const v of niceTicks(0, ymax)) { const y = Y(v); g.beginPath(); g.moveTo(L, y); g.lineTo(W - R, y); g.stroke(); g.fillText(+v.toPrecision(3) + '', L - 5, y + 4); }
+  const cw = (W - L - R) / n, bw = cw * 0.7 / m;
+  o.labels.forEach((lab, i) => {
+    o.groups.forEach((gr, j) => { const v = gr.vals[i]; if (!isFinite(v)) return; g.fillStyle = gr.color; const x = L + i * cw + cw * 0.15 + j * bw; g.fillRect(x, Y(v), bw - 2, H - B - Y(v)); });
+    g.fillStyle = '#1a202c'; g.textAlign = 'center'; g.fillText(lab, L + (i + 0.5) * cw, H - B + 14);
+  });
+  g.strokeStyle = '#1a202c'; g.beginPath(); g.moveTo(L, T); g.lineTo(L, H - B); g.lineTo(W - R, H - B); g.stroke();
+  g.save(); g.translate(13, (T + H - B) / 2); g.rotate(-Math.PI / 2); g.textAlign = 'center'; g.fillText(o.ylabel, 0, 0); g.restore();
+  let lx = L + 10; g.textAlign = 'left'; if (m > 1) for (const gr of o.groups) { g.fillStyle = gr.color; g.fillRect(lx, T + 2, 10, 10); g.fillStyle = '#1a202c'; g.fillText(gr.name, lx + 14, T + 11); lx += g.measureText(gr.name).width + 30; }
+}
+function bindRange(id, show) { const el = $(id), out = $(id + '_v'); const upd = () => { out.textContent = show(+el.value); }; el.addEventListener('input', upd); upd(); return el; }
+
+// tabs
+const HASH = { t1: 'batching', t2: 'kv-memory', t3: 'speculative', t4: 'goodput', t5: 'routing' };
+function showTab(id) {
+  document.querySelectorAll('#nav button').forEach(x => x.classList.toggle('on', x.dataset.t === id));
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.id === id));
+  if (id === 't3') specDraw(); if (id === 't2') kvDraw();
+}
+document.querySelectorAll('#nav button').forEach(b => b.onclick = () => {
+  showTab(b.dataset.t);
+  try { history.replaceState(null, '', '#' + HASH[b.dataset.t]); } catch (e) {}
+});
+function fromHash() {
+  const h = (location.hash || '').slice(1);
+  const id = Object.keys(HASH).find(k => HASH[k] === h);
+  if (id) showTab(id);
+}
+window.addEventListener('hashchange', fromHash);
+
+// ================================================================ 1 batching
+const bud = v => Math.pow(2, v);
+bindRange('b_B', v => v); bindRange('b_rate', v => v); bindRange('b_long', v => v + '%'); bindRange('b_budget', v => bud(v));
+bindRange('b_speed', v => '×' + Math.pow(2, v));
+let bSim = null, bTime = 0, bPlay = true, bLast = 0;
+function bParams() {
+  return { mode: $('b_mode').value, B: +$('b_B').value, rate: +$('b_rate').value, dur: 60, seed: 7, longFrac: +$('b_long').value / 100,
+           longLen: 8192, promptMin: 200, promptMax: 1500, outMed: 150, outMax: 800, budget: bud(+$('b_budget').value) };
+}
+function bRun() { bSim = simulateBatching(bParams()); bTime = 3; $('b_budget').disabled = $('b_mode').value !== 'chunked'; }
+['b_mode', 'b_B', 'b_rate', 'b_long', 'b_budget'].forEach(id => $(id).addEventListener('change', () => { bRun(); bDraw(); }));
+$('b_play').onclick = () => { bPlay = !bPlay; $('b_play').textContent = bPlay ? 'Pause' : 'Play'; };
+$('b_restart').onclick = () => { bTime = 3; bDraw(); };
+$('b_end').onclick = () => { bTime = bSim.iters.length ? bSim.iters.at(-1).t0 + bSim.iters.at(-1).dt : 0; bDraw(); };
+function bDraw() {
+  const cv = $('b_canvas'), B = bSim ? (bSim.iters[0]?.slots.length || +$('b_B').value) : 16;
+  const rowH = Math.max(5, Math.min(16, Math.floor(250 / B)));
+  cv.setAttribute('height', 46 + rowH * B + 44);
+  const [g, W, H] = hidpi(cv);
+  const L = 54, R = 60, T = 22, plotW = W - L - R, win = 2.0;
+  const t1 = Math.max(win, bTime), t0 = t1 - win;
+  const X = t => L + (t - t0) / win * plotW;
+  g.font = '11px "IBM Plex Sans", Arial'; g.fillStyle = '#4a5568'; g.textAlign = 'right';
+  for (let s = 0; s < B; s++) if (B <= 16 || s % 4 === 0) g.fillText('slot ' + (s + 1), L - 6, T + s * rowH + rowH * 0.75);
+  g.fillStyle = '#f7fafc'; g.fillRect(L, T, plotW, rowH * B);
+  const prev = new Array(B).fill(-1);
+  for (const it of bSim.iters) {
+    if (it.t0 > bTime) break;
+    if (it.t0 + it.dt < t0) { it.slots.forEach((k, s) => prev[s] = k ? k.id : -1); continue; }
+    const xa = Math.round(X(Math.max(it.t0, t0))), xb = Math.round(X(Math.min(it.t0 + it.dt, bTime)));
+    it.slots.forEach((k, s) => {
+      const y = T + s * rowH;
+      if (k) { g.fillStyle = k.kind === 'prefill' ? COL.lblue : k.kind === 'decode' ? COL.green : COL.lred; g.fillRect(xa, y + 0.5, Math.max(1, xb - xa), rowH - 1); }
+      else { g.fillStyle = '#fff'; g.fillRect(xa, y + 0.5, Math.max(1, xb - xa), rowH - 1); }
+      const id = k ? k.id : -1;
+      if (k && id !== prev[s]) { g.fillStyle = '#fff'; g.fillRect(xa, y, 1.5, rowH); }
+      prev[s] = id;
+    });
+  }
+  g.strokeStyle = '#1a202c'; g.lineWidth = 1; g.strokeRect(L, T, plotW, rowH * B);
+  const yAx = T + rowH * B;
+  g.fillStyle = '#4a5568'; g.textAlign = 'center';
+  for (let v = Math.ceil(t0 / 0.25) * 0.25; v <= t1 + 1e-9; v += 0.25) { const x = X(v); g.fillRect(x, yAx, 1, 4); g.fillText(v.toFixed(2), x, yAx + 15); }
+  g.fillText('simulated time (s); window of 2 s', L + plotW / 2, yAx + 30);
+  // queue gauge
+  let q = 0; for (const e of bSim.queueAt) { if (e[0] > bTime) break; q = e[1]; }
+  const qmax = Math.max(10, ...bSim.queueAt.map(e => e[1]));
+  const qh = rowH * B * Math.min(1, q / qmax);
+  g.fillStyle = '#e2e8f0'; g.fillRect(W - R + 18, T, 16, rowH * B);
+  g.fillStyle = COL.orange; g.fillRect(W - R + 18, T + rowH * B - qh, 16, qh);
+  g.fillStyle = '#1a202c'; g.textAlign = 'center'; g.fillText('queue', W - R + 26, T - 6); g.fillText(q, W - R + 26, yAx + 15);
+  g.textAlign = 'left'; g.font = '12px "IBM Plex Sans", Arial'; g.fillText(`t = ${bTime.toFixed(2)} s`, L, 14);
+  const m = batchMetrics(bSim, bTime);
+  stats('b_stats', [['requests arrived / finished', `${m.n} / ${m.finished}`], ['TTFT P50 / P99 (s)', `${fmt(m.ttftP50)} / ${fmt(m.ttftP99)}`],
+    ['ITL P50 / P99 (ms)', `${fmt(m.itlP50 * 1e3, 1)} / ${fmt(m.itlP99 * 1e3, 1)}`], ['slot utilization', isFinite(m.slotUtil) ? Math.round(100 * m.slotUtil) + '%' : '–'],
+    ['output tokens/s', fmt(m.tokPerS, 0)], ['queue now', q]]);
+}
+function bTick(ts) {
+  const dt = bLast ? (ts - bLast) / 1000 : 0; bLast = ts;
+  if (bPlay && bSim && $('t1').classList.contains('on')) {
+    const end = bSim.iters.length ? bSim.iters.at(-1).t0 + bSim.iters.at(-1).dt : 0;
+    if (bTime < end) { bTime = Math.min(end, bTime + Math.min(dt, 0.1) * Math.pow(2, +$('b_speed').value)); bDraw(); }
+  }
+  requestAnimationFrame(bTick);
+}
+
+// ================================================================ 2 KV
+bindRange('k_speed', v => v);
+let kSt = null, kPlay = false, kAcc = 0;
+function kReset() { kSt = makeKV($('k_mode').value, 11); kvDraw(); }
+$('k_mode').onchange = kReset; $('k_reset').onclick = kReset;
+$('k_step').onclick = () => { kvStep(kSt); kvDraw(); };
+$('k_play').onclick = () => { kPlay = !kPlay; $('k_play').textContent = kPlay ? 'Pause' : 'Play'; };
+function kvDraw() {
+  if (!kSt) return;
+  const [g, W, H] = hidpi($('k_canvas'));
+  const cols = 12, rows = 8, cw = 60, ch = 46, L = 10, T = 28;
+  g.font = '12px "IBM Plex Sans", Arial'; g.fillStyle = '#1a202c'; g.textAlign = 'left';
+  g.fillText(`KV pool: 96 blocks × 16 tokens; step ${kSt.step}`, L, 16);
+  for (let i = 0; i < kSt.NB; i++) {
+    const x = L + (i % cols) * cw, y = T + Math.floor(i / cols) * ch, c = kSt.blocks[i];
+    g.fillStyle = '#fff'; g.fillRect(x, y, cw - 4, ch - 4);
+    if (c && c.shared) {
+      g.fillStyle = COL.orange; g.fillRect(x, y, cw - 4, ch - 4);
+      g.fillStyle = '#fff'; g.textAlign = 'center'; g.font = '12px "IBM Plex Sans", Arial'; g.fillText('×' + c.ref, x + (cw - 4) / 2, y + ch / 2 + 2);
+    } else if (c) {
+      g.fillStyle = `hsl(${c.hue},55%,90%)`; g.fillRect(x, y, cw - 4, ch - 4);
+      g.fillStyle = `hsl(${c.hue},55%,52%)`; g.fillRect(x, y, (cw - 4) * c.used / kSt.BS, ch - 4);
+      g.fillStyle = '#1a202c'; g.textAlign = 'left'; g.font = '10px "IBM Plex Sans", Arial'; g.fillText('r' + c.id, x + 3, y + 12);
+    }
+    g.strokeStyle = '#a0aec0'; g.lineWidth = 1; g.strokeRect(x + 0.5, y + 0.5, cw - 5, ch - 5);
+    g.fillStyle = '#a0aec0'; g.textAlign = 'right'; g.font = '9px "IBM Plex Sans", Arial'; g.fillText(i, x + cw - 7, y + ch - 8);
+  }
+  const s = kvStats(kSt);
+  stats('k_stats', [['running', s.running], ['waiting', s.queued], ['finished', s.done], ['preemptions', s.preempt],
+    ['mean running so far', fmt(s.meanRunning, 1)], ['allocated space not holding tokens', Math.round(100 * s.waste) + '%'],
+    ['tokens stored / logical tokens', `${s.storedTokens} / ${s.logicalTokens}`]]);
+}
+$('k_cmp').onclick = () => {
+  const rows = ['contiguous', 'paged', 'shared'].map(m => { const st = makeKV(m, 11); for (let i = 0; i < 300; i++) kvStep(st); return [m, kvStats(st)]; });
+  const name = { contiguous: 'contiguous reservation', paged: 'paged blocks', shared: 'paged + shared prefix' };
+  $('k_cmp_out').innerHTML = `<table class="bt"><thead><tr><th>allocator (300 steps)</th><th>mean running</th><th>finished</th><th>preemptions</th><th>allocated space not holding tokens</th></tr></thead><tbody>` +
+    rows.map(([m, s]) => `<tr><td>${name[m]}</td><td>${fmt(s.meanRunning, 1)}</td><td>${s.done}</td><td>${s.preempt}</td><td>${Math.round(100 * s.waste)}%</td></tr>`).join('') + '</tbody></table>';
+};
+function kTick(ts) { if (kPlay && $('t2').classList.contains('on')) { kAcc += 1 / 60 * +$('k_speed').value; while (kAcc >= 1) { kvStep(kSt); kAcc--; } kvDraw(); } requestAnimationFrame(kTick); }
+
+// ================================================================ 3 speculative decoding
+const sB = v => Math.pow(2, v);
+['s_a', 's_k', 's_c', 's_B'].forEach(id => bindRange(id, v => id === 's_B' ? sB(v) : id === 's_c' ? v.toFixed(2) : id === 's_a' ? v.toFixed(2) : v));
+['s_a', 's_k', 's_c', 's_B'].forEach(id => $(id).addEventListener('input', () => { sRounds = []; specDraw(); }));
+let sRounds = [];
+function specRound() {
+  const a = +$('s_a').value, k = +$('s_k').value, r = Math.random; const toks = [];
+  let i = 0; for (; i < k; i++) { if (r() < a) toks.push('acc'); else { toks.push('rej'); break; } }
+  for (let j = toks.length; j < k; j++) toks.push('skip');
+  toks.push('bonus');
+  const n = toks.filter(t => t === 'acc').length + 1; sRounds.push(n); return toks;
+}
+function showRound(toks) {
+  $('s_roundv').innerHTML = toks.map((t, i) => `<div class="tok ${t}">${t === 'bonus' ? '+1' : t === 'skip' ? '·' : 'd<sub>' + (i + 1) + '</sub>'}</div>`).join('') +
+    '<span style="align-self:center;font-size:12px;color:#4a5568;margin-left:6px">green = accepted draft token; red = first rejection (resampled from the target); blue = the extra token from the verification pass; grey = discarded</span>';
+}
+$('s_round').onclick = () => { showRound(specRound()); specDraw(); };
+$('s_100').onclick = () => { let t; for (let i = 0; i < 100; i++) t = specRound(); showRound(t); specDraw(); };
+$('s_clr').onclick = () => { sRounds = []; $('s_roundv').innerHTML = ''; specDraw(); };
+function specDraw() {
+  const a = +$('s_a').value, k = +$('s_k').value, c = +$('s_c').value, B = sB(+$('s_B').value);
+  const E = specExpected(a, k), sp = specSpeedup(a, k, c, B);
+  $('s_eq').innerHTML = `(1)&nbsp;&nbsp; <i>E</i> = (1 − <i>α</i><sup><i>k</i>+1</sup>) / (1 − <i>α</i>) = (1 − ${a.toFixed(2)}<sup>${k + 1}</sup>) / (1 − ${a.toFixed(2)}) = <b>${E.toFixed(2)}</b> tokens per round`;
+  stats('s_stats', [['expected tokens per round E', E.toFixed(2)], ['measured mean (rounds run)', sRounds.length ? `${(sRounds.reduce((x, y) => x + y, 0) / sRounds.length).toFixed(2)} (${sRounds.length})` : '–'],
+    [`speedup at B = ${B}`, sp.toFixed(2) + '×'], ['upper bound k + 1', k + 1]]);
+  const bs = [1, 2, 4, 8, 16, 32, 64, 128, 256];
+  lineChart($('s_c1'), { legend: 'br', title: 'Figure 1: speedup vs batch size', xlabel: 'batch size B', ylabel: 'speedup (×)', xlog: true, xticks: bs,
+    series: [{ name: `α = ${a.toFixed(2)}, k = ${k}, c = ${c.toFixed(2)}`, color: COL.blue, pts: bs.map(b => [b, specSpeedup(a, k, c, b)]) },
+             { name: 'current B', color: COL.red, pts: [[B, sp]] }], hlines: [{ y: 1, label: 'no gain' }], ymin: 0 });
+  const ks = [1, 2, 3, 4, 5, 6, 7, 8];
+  lineChart($('s_c2'), { legend: 'br', title: 'Figure 2: expected tokens per round vs k', xlabel: 'draft tokens k', ylabel: 'E (tokens)', xticks: ks, ymin: 0,
+    series: [0.5, 0.7, 0.8, 0.9].map((al, i) => ({ name: 'α = ' + al, color: [COL.grey, COL.orange, COL.blue, COL.green][i], pts: ks.map(kk => [kk, specExpected(al, kk)]) })) });
+}
+
+// ================================================================ 4 goodput
+bindRange('g_B', v => v); bindRange('g_long', v => v + '%'); bindRange('g_budget', v => bud(v));
+bindRange('g_ttft', v => v.toFixed(1)); bindRange('g_tpot', v => v); bindRange('g_tgt', v => v + '%');
+const MODES = [['static', 'static', COL.grey], ['continuous', 'continuous', COL.orange], ['chunked', 'continuous + chunked', COL.blue]];
+let gRes = null;
+$('g_run').onclick = () => {
+  $('g_run').textContent = 'Running…'; $('g_run').disabled = true;
+  setTimeout(() => {
+    const rates = [1, 2, 4, 6, 8, 10, 12, 14, 16, 20, 24, 30];
+    const base = { B: +$('g_B').value, dur: 40, seed: 3, longFrac: +$('g_long').value / 100, longLen: 8192, promptMin: 200, promptMax: 1500, outMed: 150, outMax: 800, budget: bud(+$('g_budget').value) };
+    gRes = MODES.map(([m]) => rates.map(rate => { const s = simulateBatching({ ...base, mode: m, rate }); return [rate, s]; }));
+    $('g_run').textContent = 'Run sweep'; $('g_run').disabled = false; gDraw();
+  }, 30);
+};
+['g_ttft', 'g_tpot', 'g_tgt'].forEach(id => $(id).addEventListener('input', () => gRes && gDraw()));
+function gDraw() {
+  const slo = { ttft: +$('g_ttft').value, tpot: +$('g_tpot').value / 1000 }, tgt = +$('g_tgt').value / 100;
+  const M = gRes.map(rows => rows.map(([rate, s]) => [rate, batchMetrics(s, Infinity, slo)]));
+  lineChart($('g_c1'), { legend: 'br', title: 'Figure 3: requests meeting the SLO', xlabel: 'arrival rate (requests/s)', ylabel: 'share meeting SLO (%)', ymin: 0, ymax: 105,
+    series: M.map((rows, i) => ({ name: MODES[i][1], color: MODES[i][2], pts: rows.map(([r, m]) => [r, 100 * m.attain]) })), hlines: [{ y: 100 * tgt, label: 'target' }] });
+  lineChart($('g_c2'), { legend: 'br', title: 'Figure 4: TTFT P99', xlabel: 'arrival rate (requests/s)', ylabel: 'TTFT P99 (s)', ylog: true,
+    series: M.map((rows, i) => ({ name: MODES[i][1], color: MODES[i][2], pts: rows.map(([r, m]) => [r, m.ttftP99]) })), hlines: [{ y: slo.ttft, label: 'SLO' }] });
+  lineChart($('g_c3'), { legend: 'br', title: 'Figure 5: output throughput', xlabel: 'arrival rate (requests/s)', ylabel: 'output tokens/s', ymin: 0,
+    series: M.map((rows, i) => ({ name: MODES[i][1], color: MODES[i][2], pts: rows.map(([r, m]) => [r, m.tokPerS]) })) });
+  const good = M.map(rows => { let g = 0; for (const [r, m] of rows) if (m.attain >= tgt) g = r; else break; return g; });
+  $('g_out').innerHTML = `<table class="bt"><thead><tr><th>scheduler</th><th>goodput (requests/s)</th><th>TTFT P99 at goodput (s)</th><th>TPOT P99 at goodput (ms)</th></tr></thead><tbody>` +
+    M.map((rows, i) => { const m = (rows.find(([r]) => r === good[i]) || [0, {}])[1]; return `<tr><td>${MODES[i][1]}</td><td>${good[i] || '< 1'}</td><td>${fmt(m.ttftP99)}</td><td>${fmt(m.tpotP99 * 1e3, 1)}</td></tr>`; }).join('') +
+    '</tbody></table><p class="note">Goodput is read on the grid of rates tested (1, 2, 4, 6, 8, 10, 12, 14, 16, 20, 24, 30 requests/s): the highest rate before the first rate that misses the target.</p>';
+}
+
+// ================================================================ 5 routing
+bindRange('r_rate', v => v); bindRange('r_z', v => v.toFixed(1)); bindRange('r_cap', v => v); bindRange('r_len', v => v.toLocaleString('en-US'));
+const POL = [['roundrobin', 'round-robin', COL.grey], ['leastload', 'least-loaded', COL.orange], ['prefix', 'prefix-aware', COL.green], ['prefixload', 'prefix + load', COL.blue]];
+$('r_run').onclick = rRun;
+function rRun() {
+  const p = { seed: 5, replicas: 4, prefillTokPerS: 20000, tenants: 12, zipf: +$('r_z').value, rate: +$('r_rate').value, dur: 300,
+              prefixLen: +$('r_len').value, suffix: 300, fixed: 0.02, cacheCap: +$('r_cap').value };
+  const R = POL.map(([pol]) => simulateRouting({ ...p, policy: pol }));
+  barChart($('r_c1'), { title: 'Figure 6: TTFT by routing policy', ylabel: 'TTFT (s)', labels: POL.map(x => x[1]),
+    groups: [{ name: 'mean', color: COL.lblue, vals: R.map(r => r.ttftMean) }, { name: 'P99', color: COL.red, vals: R.map(r => r.ttftP99) }] });
+  barChart($('r_c2'), { title: 'Figure 7: prefix cache hit rate', ylabel: 'requests that hit (%)', labels: POL.map(x => x[1]), ymax: 100,
+    groups: [{ name: 'hit rate', color: COL.orange, vals: R.map(r => 100 * r.hitRate) }] });
+  barChart($('r_c3'), { title: 'Figure 8: busy time of each replica (share of the run); values above 100% mean the queue never drains', ylabel: 'busy (%)', labels: POL.map(x => x[1]),
+    groups: [0, 1, 2, 3].map(i => ({ name: 'replica ' + (i + 1), color: ['#2c5282', '#3182ce', '#63b3ed', '#bee3f8'][i], vals: R.map(r => 100 * r.util[i]) })) });
+  $('r_out').innerHTML = `<table class="bt"><thead><tr><th>policy</th><th>hit rate</th><th>TTFT mean (s)</th><th>TTFT P50 (s)</th><th>TTFT P99 (s)</th></tr></thead><tbody>` +
+    R.map((r, i) => `<tr><td>${POL[i][1]}</td><td>${Math.round(100 * r.hitRate)}%</td><td>${fmt(r.ttftMean)}</td><td>${fmt(r.ttftP50)}</td><td>${fmt(r.ttftP99)}</td></tr>`).join('') + '</tbody></table>';
+}
+
+// start
+bRun(); bDraw(); requestAnimationFrame(bTick);
+kReset(); requestAnimationFrame(kTick);
+specDraw(); rRun(); $('g_run').click(); fromHash();
+</script>
+</body>
+</html>
